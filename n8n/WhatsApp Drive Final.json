@@ -1,0 +1,1542 @@
+{
+  "name": "WhatsApp Drive SUMMARY Flow",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "whatsapp",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ff43579e-6e75-4c29-bc6c-d747b03667f8",
+      "name": "WhatsApp Webhook GET",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -4704,
+        1008
+      ],
+      "webhookId": "whatsapp-get"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "7921968e-41f9-47ce-b9cc-78d89091a5f7",
+      "name": "WhatsApp Webhook POST",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -4704,
+        1216
+      ],
+      "webhookId": "whatsapp-post"
+    },
+    {
+      "parameters": {
+        "jsCode": "const query = $input.item.json.query || {};\n\nif (query['hub.mode'] === 'subscribe' && query['hub.verify_token'] === 'whatsappdrivebot') {\n  return { json: { challenge: query['hub.challenge'] } };\n}\n\nthrow new Error('Invalid verification');"
+      },
+      "id": "000f0c43-9935-46d2-886b-f86b07545744",
+      "name": "Verify Challenge",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4512,
+        1008
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.challenge }}",
+        "options": {}
+      },
+      "id": "5e0db972-a420-4328-b740-a6ea524e7e97",
+      "name": "Return Challenge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        -4304,
+        1008
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.item.json.body || $input.item.json;\nconst entry = body.entry?.[0];\nconst change = entry?.changes?.[0];\nconst value = change?.value;\nconst message = value?.messages?.[0];\nconst contact = value?.contacts?.[0];\nconst metadata = value?.metadata;\n\nif (!message) {\n  return { json: { error: 'No message', skip: true } };\n}\n\nif (message.text && message.text.body) {\n  return {\n    json: {\n      from: message.from,\n      phone_number_id: metadata?.phone_number_id || metadata?.display_phone_number,\n      message_id: message.id,\n      command_text: message.text.body,\n      contact_name: contact?.profile?.name || 'Unknown',\n      timestamp: message.timestamp\n    }\n  };\n}\n\nif (message.type === 'image' || message.type === 'document' || message.type === 'video') {\n  const mediaId = message.image?.id || message.document?.id || message.video?.id;\n  const caption = message.image?.caption || message.document?.caption || message.video?.caption || '';\n  return {\n    json: {\n      from: message.from,\n      phone_number_id: metadata?.phone_number_id || metadata?.display_phone_number,\n      message_id: message.id,\n      command_text: caption,\n      media_id: mediaId,\n      media_type: message.type,\n      contact_name: contact?.profile?.name || 'Unknown',\n      timestamp: message.timestamp\n    }\n  };\n}\n\nreturn { json: { error: 'Unsupported message type', skip: true } };"
+      },
+      "id": "c04cbee3-a08b-424c-aacf-633cce809ff2",
+      "name": "Parse Webhook",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4512,
+        1216
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "function parseCommand(text, mediaUrls = []) {\n  const trimmed = (text || '').trim();\n  const parts = trimmed.split(/\\s+/);\n  const action = parts[0] ? parts[0].toUpperCase() : '';\n  const result = { action: null, folder: null, file: null, source: null, target: null, newName: null, filename: null, mediaUrls, error: null };\n\n  try {\n    switch (action) {\n      case 'LIST':\n        result.action = 'LIST';\n        result.folder = parts[1] ? parts[1].replace(/^\\//g, '') : 'root';\n        break;\n      case 'DELETE':\n        result.action = 'DELETE';\n        if (!parts[1]) { result.error = 'DELETE requires file path'; return result; }\n        const deleteParts = parts[1].split('/').filter(p => p);\n        result.file = deleteParts[deleteParts.length - 1];\n        result.folder = deleteParts.slice(0, -1).join('/') || 'root';\n        break;\n      case 'MOVE':\n        result.action = 'MOVE';\n        if (!parts[1] || !parts[2]) { result.error = 'MOVE requires source and target'; return result; }\n        const moveParts = parts[1].split('/').filter(p => p);\n        result.file = moveParts[moveParts.length - 1];\n        result.source = moveParts.slice(0, -1).join('/') || 'root';\n        result.target = parts[2].replace(/^\\//g, '') || 'root';\n        break;\n      case 'RENAME':\n        result.action = 'RENAME';\n        if (!parts[1] || !parts[2]) { result.error = 'RENAME requires file and new name'; return result; }\n        const renameParts = parts[1].split('/').filter(p => p);\n        result.file = renameParts[renameParts.length - 1];\n        result.folder = renameParts.slice(0, -1).join('/') || 'root';\n        result.newName = parts[2];\n        break;\n      case 'SUMMARY':\n        result.action = 'SUMMARY';\n        result.folder = parts[1] ? parts[1].replace(/^\\//g, '') : 'root';\n        break;\n      case 'UPLOAD':\n        result.action = 'UPLOAD';\n        if (!parts[1]) { result.error = 'UPLOAD requires folder'; return result; }\n        result.folder = parts[1].replace(/^\\//g, '') || 'root';\n        result.filename = parts[2] || 'uploaded_file';\n        if (mediaUrls.length === 0) { result.error = 'UPLOAD requires media'; return result; }\n        break;\n      default:\n        result.error = `Unknown command: ${action}`;\n    }\n  } catch (error) {\n    result.error = `Parse error: ${error.message}`;\n  }\n  return result;\n}\n\nconst input = $input.item.json;\nif (input.skip) return { json: { skip: true, ...input } };\nconst mediaUrls = input.media_id ? [`media://${input.media_id}`] : [];\nconst parsed = parseCommand(input.command_text, mediaUrls);\nreturn { json: { ...input, ...parsed } };"
+      },
+      "id": "b2de5176-9b8b-4bbe-afe8-f55cc9ddb89b",
+      "name": "Parse Command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4304,
+        1216
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "LIST",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "LIST"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "DELETE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DELETE"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "MOVE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "MOVE"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "RENAME",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "RENAME"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "SUMMARY",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "SUMMARY"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "UPLOAD",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "UPLOAD"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.error }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "string",
+                      "operation": "notEmpty"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ERROR"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "cfda4f4e-0764-4c58-b122-102c8ac9538c",
+      "name": "Command Router",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        -4112,
+        1216
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.files && $json.files.length > 0 ? 'https://www.googleapis.com/drive/v3/files?q=\\'' + $json.files[0].id + '\\' in parents and trashed=false&pageSize=50&fields=files(id,name,mimeType,modifiedTime)&orderBy=modifiedTime desc' : 'https://www.googleapis.com/drive/v3/files?q=\\'root\\' in parents and trashed=false&pageSize=50&fields=files(id,name,mimeType,modifiedTime)&orderBy=modifiedTime desc' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "0991f48c-fc51-4c8f-a0c5-0ec459707c8b",
+      "name": "LIST Get Files",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3712,
+        864
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const files = $input.item.json.files || [];\nconst folder = $('Parse Command').item.json.folder || 'root';\nconst from = $('Parse Command').item.json.from;\nconst phone_number_id = $('Parse Command').item.json.phone_number_id;\n\nif (files.length === 0) {\n  return {\n    json: {\n      reply: `📁 No files found in /${folder}`,\n      from: from,\n      phone_number_id: phone_number_id\n    }\n  };\n}\n\nconst fileList = files.slice(0, 50).map((f, i) => {\n  let emoji = '📄';\n  if (f.mimeType && f.mimeType.includes('folder')) emoji = '📁';\n  else if (f.mimeType && f.mimeType.includes('image')) emoji = '🖼️';\n  else if (f.mimeType && f.mimeType.includes('pdf')) emoji = '📕';\n  else if (f.mimeType && f.mimeType.includes('sheet')) emoji = '📊';\n  else if (f.mimeType && f.mimeType.includes('document')) emoji = '📝';\n  else if (f.mimeType && f.mimeType.includes('video')) emoji = '🎥';\n  return `${i + 1}. ${emoji} ${f.name}`;\n}).join('\\n');\n\nconst more = files.length > 50 ? `\\n\\n...and ${files.length - 50} more files` : '';\n\nreturn {\n  json: {\n    reply: `📁 Files in /${folder}:\\n\\n${fileList}${more}\\n\\n💾 Total: ${files.length} items`,\n    from: from,\n    phone_number_id: phone_number_id\n  }\n};"
+      },
+      "id": "29e9d677-6978-4f50-90ca-29a3024d8deb",
+      "name": "LIST Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3504,
+        864
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const fileName = $('Parse Command').item.json.file;\nconst from = $('Parse Command').item.json.from;\nconst phone_number_id = $('Parse Command').item.json.phone_number_id;\n\nreturn {\n  json: {\n    reply: `✅ Deleted: ${fileName}`,\n    from: from,\n    phone_number_id: phone_number_id\n  }\n};"
+      },
+      "id": "45a3152f-04fa-4b4a-84eb-f7c8cb12b759",
+      "name": "DELETE Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3312,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const fileName = $('Parse Command').item.json.file;\nconst target = $('Parse Command').item.json.target;\nconst from = $('Parse Command').item.json.from;\nconst phone_number_id = $('Parse Command').item.json.phone_number_id;\n\nreturn {\n  json: {\n    reply: `✅ Moved \"${fileName}\" → /${target}`,\n    from: from,\n    phone_number_id: phone_number_id\n  }\n};"
+      },
+      "id": "7b7679be-9111-4d79-ab42-aafe1142b864",
+      "name": "MOVE Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3104,
+        1264
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const oldName = $('Parse Command').item.json.file;\nconst newName = $('Parse Command').item.json.newName;\nconst from = $('Parse Command').item.json.from;\nconst phone_number_id = $('Parse Command').item.json.phone_number_id;\n\nreturn {\n  json: {\n    reply: `✅ Renamed: \"${oldName}\" → \"${newName}\"`,\n    from: from,\n    phone_number_id: phone_number_id\n  }\n};"
+      },
+      "id": "8d51b541-c8f4-49eb-beee-8ae6e255875f",
+      "name": "RENAME Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3312,
+        1456
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.item.json.error || 'Unknown error';\nconst from = $input.item.json.from;\nconst phone_number_id = $input.item.json.phone_number_id;\n\nlet reply = `❌ Error: ${error}\\n\\n`;\n\nif (error.includes('Unknown command')) {\n  reply += `📖 Available Commands:\\n\\n`;\n  reply += `• LIST / - List root files\\n`;\n  reply += `• LIST /FolderName - List folder files\\n`;\n  reply += `• DELETE /FolderName/file.pdf - Delete file\\n`;\n  reply += `• MOVE /Folder/file.pdf /NewFolder - Move file\\n`;\n  reply += `• RENAME file.pdf newname.pdf - Rename file\\n`;\n  reply += `• SUMMARY /FolderName - AI summary\\n`;\n  reply += `• UPLOAD /FolderName filename - Upload media\\n\\n`;\n  reply += `Example: SUMMARY /test`;\n}\n\nreturn {\n  json: {\n    reply: reply,\n    from: from,\n    phone_number_id: phone_number_id\n  }\n};"
+      },
+      "id": "803867b9-8df7-4405-be74-1d37b64cb792",
+      "name": "ERROR Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3904,
+        2064
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v19.0/{{ $json.phone_number_id }}/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "whatsAppApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"messaging_product\": \"whatsapp\",\n  \"recipient_type\": \"individual\",\n  \"to\": $json.from,\n  \"type\": \"text\",\n  \"text\": {\n    \"preview_url\": false,\n    \"body\": $json.reply\n  }\n} }}",
+        "options": {}
+      },
+      "id": "27449f05-aca0-47c7-b638-3cd3c2965ca4",
+      "name": "Send WhatsApp Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1536,
+        1344
+      ],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "K8fx5LkIFz8PB2vz",
+          "name": "WhatsApp account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "OK",
+        "options": {}
+      },
+      "id": "25083eed-0576-4ac3-a764-fb8b5c5872b7",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        -1328,
+        1344
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.folder === 'root' ? 'https://www.googleapis.com/drive/v3/files?q=\\'root\\' in parents and trashed=false&pageSize=50&fields=files(id,name,mimeType,modifiedTime)&orderBy=modifiedTime desc' : 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $json.folder + '\\' and mimeType=\\'application/vnd.google-apps.folder\\' and trashed=false&fields=files(id,name)' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "ae463d3b-b47c-46bd-9757-0f320c28a486",
+      "name": "LIST Find Folder1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3904,
+        864
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.folder === 'root' ? 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $json.file + '\\' and \\'root\\' in parents and trashed=false&fields=files(id,name)' : 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $json.folder + '\\' and mimeType=\\'application/vnd.google-apps.folder\\' and trashed=false&fields=files(id)' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "62488fa5-d8e3-4d1b-9ab8-9a0d2b162b5d",
+      "name": "DELETE Find Folder1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3904,
+        1056
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.files && $json.files.length > 0 && $('Parse Command').item.json.folder !== 'root' ? 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $('Parse Command').item.json.file + '\\' and \\'' + $json.files[0].id + '\\' in parents and trashed=false&fields=files(id,name)' : 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $('Parse Command').item.json.file + '\\' and \\'root\\' in parents and trashed=false&fields=files(id,name)' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "aced70ae-d213-468f-8a1a-9a0b1d9b0f6f",
+      "name": "DELETE Find File1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3712,
+        1056
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "DELETE",
+        "url": "={{ $json.files && $json.files.length > 0 ? 'https://www.googleapis.com/drive/v3/files/' + $json.files[0].id : '' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "7e4d3d81-36fe-45a8-839a-6be4175cdf23",
+      "name": "DELETE Remove File1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3504,
+        1056
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.source === 'root' ? 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $json.file + '\\' and \\'root\\' in parents and trashed=false&fields=files(id,name,parents)' : 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $json.source + '\\' and mimeType=\\'application/vnd.google-apps.folder\\' and trashed=false&fields=files(id)' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "fbab342c-b627-420d-a37a-bb580b0f334d",
+      "name": "MOVE Find Source1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3904,
+        1264
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.files && $json.files.length > 0 && $('Parse Command').item.json.source !== 'root' ? 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $('Parse Command').item.json.file + '\\' and \\'' + $json.files[0].id + '\\' in parents and trashed=false&fields=files(id,name,parents)' : 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $('Parse Command').item.json.file + '\\' and \\'root\\' in parents and trashed=false&fields=files(id,name,parents)' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "e5a3eb07-5e79-4fea-9b28-bb46cf9de9c0",
+      "name": "MOVE Find File1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3712,
+        1264
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Parse Command').item.json.target === 'root' ? '' : 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $('Parse Command').item.json.target + '\\' and mimeType=\\'application/vnd.google-apps.folder\\' and trashed=false&fields=files(id)' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "f492de3e-4aed-4e49-a5e7-2293df5c3d45",
+      "name": "MOVE Find Target1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3504,
+        1264
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('MOVE Find File1').item.json.files && $('MOVE Find File1').item.json.files.length > 0 ? 'https://www.googleapis.com/drive/v3/files/' + $('MOVE Find File1').item.json.files[0].id + '?addParents=' + ($json.files && $json.files.length > 0 ? $json.files[0].id : 'root') + '&removeParents=' + ($('MOVE Find File1').item.json.files[0].parents ? $('MOVE Find File1').item.json.files[0].parents.join(',') : '') + '&fields=id,name,parents' : '' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "8712b49b-f0f1-423f-b79a-05a6a6ffffb5",
+      "name": "MOVE Update Parents1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3312,
+        1264
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.folder === 'root' ? 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $json.file + '\\' and \\'root\\' in parents and trashed=false&fields=files(id,name)' : 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $json.folder + '\\' and mimeType=\\'application/vnd.google-apps.folder\\' and trashed=false&fields=files(id)' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "03f07e69-d9a7-4860-937b-6cad9f416d00",
+      "name": "RENAME Find Folder1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3904,
+        1456
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.files && $json.files.length > 0 && $('Parse Command').item.json.folder !== 'root' ? 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $('Parse Command').item.json.file + '\\' and \\'' + $json.files[0].id + '\\' in parents and trashed=false&fields=files(id,name)' : 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $('Parse Command').item.json.file + '\\' and \\'root\\' in parents and trashed=false&fields=files(id,name)' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "9162046f-43dc-4108-9373-8e403adcddf5",
+      "name": "RENAME Find File1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3712,
+        1456
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $json.files && $json.files.length > 0 ? 'https://www.googleapis.com/drive/v3/files/' + $json.files[0].id : '' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"name\": $('Parse Command').item.json.newName } }}",
+        "options": {}
+      },
+      "id": "f158a5c3-be44-4812-810b-0427d2ecec23",
+      "name": "RENAME Update Name1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3504,
+        1456
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3000/extract-text",
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {}
+      },
+      "id": "a002f912-10ba-4b51-a039-03b761d58185",
+      "name": "SUMMARY Extract Text",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -3104,
+        1632
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const extractResult = $input.item.json;\nconst fileName = $('SUMMARY Find File').item.json.files[0].name;\nconst from = $('SUMMARY Parse File Path').item.json.from;\nconst phone_number_id = $('SUMMARY Parse File Path').item.json.phone_number_id;\n\nreturn {\n  json: {\n    fileName: fileName,\n    text: extractResult.text,\n    from: from,\n    phone_number_id: phone_number_id\n  }\n};"
+      },
+      "id": "1406b7a2-c875-48ca-ad18-a05297228c6e",
+      "name": "SUMMARY Prepare Summarize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2896,
+        1632
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3000/summarize",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"documents\": [\n    {\n      \"name\": $json.fileName,\n      \"text\": $json.text,\n      \"type\": \"application/pdf\"\n    }\n  ],\n  \"max_summary_chars\": 2000\n} }}",
+        "options": {}
+      },
+      "id": "209645e0-0894-4f04-8724-5845068ee27a",
+      "name": "SUMMARY Call Microservice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -2704,
+        1632
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.item.json;\nconst summary = input.summary || 'Summary generation failed';\nconst fileName = $('SUMMARY Prepare Summarize').item.json.fileName;\nconst from = $('SUMMARY Parse File Path').item.json.from;\nconst phone_number_id = $('SUMMARY Parse File Path').item.json.phone_number_id;\n\nreturn {\n  json: {\n    reply: `📄 Summary of ${fileName}:\\n\\n${summary}\\n\\n🤖 Powered by Grok`,\n    from: from,\n    phone_number_id: phone_number_id\n  }\n};"
+      },
+      "id": "a23637df-877e-45a3-abc5-7d825244871e",
+      "name": "SUMMARY Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2496,
+        1632
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.folderName === 'root' ? 'https://www.googleapis.com/drive/v3/files?q=\\'root\\' in parents and trashed=false&fields=files(id)' : 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $json.folderName + '\\' and mimeType=\\'application/vnd.google-apps.folder\\' and trashed=false&fields=files(id)' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "64fc29c0-c236-4e13-a984-2a3731a172db",
+      "name": "SUMMARY Find Folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -3712,
+        1632
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": "={{ $json.files && $json.files[0] ? $json.files[0].id : '' }}",
+        "options": {}
+      },
+      "id": "59262494-2221-4dce-b81e-643a260c7036",
+      "name": "SUMMARY Download File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        -3312,
+        1632
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.files.length > 0 && $('SUMMARY Parse File Path').item.json.folderName !== 'root' ? 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $('SUMMARY Parse File Path').item.json.fileName + '\\' and \\'' + $json.files[0].id + '\\' in parents and trashed=false&fields=files(id,name,mimeType)' : 'https://www.googleapis.com/drive/v3/files?q=name=\\'' + $('SUMMARY Parse File Path').item.json.fileName + '\\' and \\'root\\' in parents and trashed=false&fields=files(id,name,mimeType)' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "id": "8473f31c-822a-45b3-8444-aa14dda92177",
+      "name": "SUMMARY Find File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -3520,
+        1632
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.item.json;\nconst commandText = input.command_text || '';\nconst parts = commandText.trim().split(/\\s+/);\nconst pathOrFolder = parts[1] || 'root';\nconst from = input.from;\nconst phone_number_id = input.phone_number_id;\nconst isFilePath = pathOrFolder.endsWith('.pdf') || pathOrFolder.endsWith('.doc') || pathOrFolder.endsWith('.txt');\n\nif (isFilePath) {\n  const pathParts = pathOrFolder.split('/').filter(p => p);\n  const fileName = pathParts[pathParts.length - 1];\n  const folderName = pathParts.slice(0, -1).join('/') || 'root';\n  return { json: { isFile: true, fileName, folderName, from, phone_number_id } };\n} else {\n  return { json: { isFile: false, folderName: pathOrFolder.replace(/^\\//, '') || 'root', from, phone_number_id } };\n}"
+      },
+      "id": "d2a4cdf5-549d-46f0-b24e-bd580c9c57df",
+      "name": "SUMMARY Parse File Path",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3904,
+        1632
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://graph.facebook.com/v19.0/{{ $json.mediaId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "whatsAppApi",
+        "options": {}
+      },
+      "name": "UPLOAD Get Media Info",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -3712,
+        1840
+      ],
+      "id": "e2c8a1b7-ac82-461a-9af7-5d61e9610a20",
+      "credentials": {
+        "whatsAppApi": {
+          "id": "K8fx5LkIFz8PB2vz",
+          "name": "WhatsApp account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const folder = $('UPLOAD Parse Command1').item.json.folder;\nconst mediaData = $input.item;\n\nif (folder === 'root') {\n  return {\n    json: {\n      folderId: 'root',\n      folder: 'root'\n    },\n    binary: mediaData.binary\n  };\n}\n\nreturn {\n  json: {\n    folder: folder,\n    needsFolderSearch: true\n  },\n  binary: mediaData.binary\n};"
+      },
+      "name": "UPLOAD Check If Root",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3312,
+        1840
+      ],
+      "id": "81013e6c-c7c5-4f43-8f2f-da00449355f6"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.needsFolderSearch }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "UPLOAD Is Root?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -3104,
+        1840
+      ],
+      "id": "4762c5d2-4b8e-4f00-9d28-15afb743c11d"
+    },
+    {
+      "parameters": {
+        "url": "=https://www.googleapis.com/drive/v3/files?q=name='{{ $json.folder }}' and mimeType='application/vnd.google-apps.folder' and trashed=false&fields=files(id,name)",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {}
+      },
+      "name": "UPLOAD Search Folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -2912,
+        1952
+      ],
+      "id": "ac7e2faf-9daf-4c69-a4ee-c06de5b76d57",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.files && $json.files.length > 0 }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "UPLOAD Folder Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -2704,
+        1952
+      ],
+      "id": "33cdf8b5-3bce-4394-93e6-86c4588dd2eb"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.item.json;\nconst folder = input.folder || 'root';\nconst mediaId = input.media_id;\nconst from = input.from;\nconst phone_number_id = input.phone_number_id;\n\nif (!mediaId) {\n  return {\n    json: {\n      reply: '❌ No file attached. Please attach a file with the UPLOAD command.',\n      from: from,\n      phone_number_id: phone_number_id,\n      error: true\n    }\n  };\n}\n\nlet cleanFolder = 'root';\nif (folder !== 'root') {\n  cleanFolder = folder.replace(/^\\/+/g, '').trim();\n  if (!cleanFolder) cleanFolder = 'root';\n}\n\nreturn {\n  json: {\n    folder: cleanFolder,\n    mediaId: mediaId,\n    from: from,\n    phone_number_id: phone_number_id\n  }\n};"
+      },
+      "name": "UPLOAD Parse Command1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3904,
+        1840
+      ],
+      "id": "c39acb44-c95b-4ed2-ace5-3a66bf16a215"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "whatsAppApi",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "name": "UPLOAD Download Media1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -3504,
+        1840
+      ],
+      "id": "9a3e668b-5e86-4890-96c2-c2ebf968cec0",
+      "credentials": {
+        "whatsAppApi": {
+          "id": "K8fx5LkIFz8PB2vz",
+          "name": "WhatsApp account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"name\": $('UPLOAD Check If Root').item.json.folder,\n  \"mimeType\": \"application/vnd.google-apps.folder\"\n} }}",
+        "options": {}
+      },
+      "name": "UPLOAD Create Folder1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -2496,
+        2048
+      ],
+      "id": "24fc245a-6358-4bc8-bfe9-ad01b8bcacf8",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.item.json;\nconst mediaData = $('UPLOAD Download Media1').item;\n\nlet folderId = 'root';\n\n// From folder search (found)\nif (input.files && input.files.length > 0) {\n  folderId = input.files[0].id;\n}\n// From folder creation\nelse if (input.id) {\n  folderId = input.id;\n}\n\nreturn {\n  json: {\n    folderId: folderId\n  },\n  binary: mediaData.binary\n};"
+      },
+      "name": "UPLOAD Get Folder ID1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2304,
+        1936
+      ],
+      "id": "94e67b70-4e16-4938-b32b-151ebd78acb9"
+    },
+    {
+      "parameters": {
+        "name": "={{ $('UPLOAD Get Media Info').item.json.id || 'uploaded_file' }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "={{ $json.$folderId }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "name": "UPLOAD To Google Drive1",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        -2048,
+        1856
+      ],
+      "id": "2ac4ae53-bd75-476a-b87d-f580793fcf9a",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "S3CPQxnbGg2SRv6D",
+          "name": "Google Drive OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const uploadResult = $input.item.json;\nconst fileName = uploadResult.name;\nconst folder = $('UPLOAD Parse Command1').item.json.folder;\nconst from = $('UPLOAD Parse Command1').item.json.from;\nconst phone_number_id = $('UPLOAD Parse Command1').item.json.phone_number_id;\n\nreturn {\n  json: {\n    reply: `✅ File uploaded successfully!\\n\\n📁 Folder: ${folder === 'root' ? '/' : '/' + folder}\\n📄 File: ${fileName}`,\n    from: from,\n    phone_number_id: phone_number_id\n  }\n};"
+      },
+      "name": "UPLOAD Format Response1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1856,
+        1856
+      ],
+      "id": "ce2b8bc9-2c01-4242-bb0e-dcf90091f401"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "WhatsApp Webhook GET": {
+      "main": [
+        [
+          {
+            "node": "Verify Challenge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Challenge": {
+      "main": [
+        [
+          {
+            "node": "Return Challenge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp Webhook POST": {
+      "main": [
+        [
+          {
+            "node": "Parse Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Command": {
+      "main": [
+        [
+          {
+            "node": "Command Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Command Router": {
+      "main": [
+        [
+          {
+            "node": "LIST Find Folder1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "DELETE Find Folder1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "MOVE Find Source1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "RENAME Find Folder1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "SUMMARY Parse File Path",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "UPLOAD Parse Command1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ERROR Format",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LIST Get Files": {
+      "main": [
+        [
+          {
+            "node": "LIST Format",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LIST Format": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DELETE Format": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MOVE Format": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RENAME Format": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ERROR Format": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp Reply": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LIST Find Folder1": {
+      "main": [
+        [
+          {
+            "node": "LIST Get Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DELETE Find Folder1": {
+      "main": [
+        [
+          {
+            "node": "DELETE Find File1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DELETE Find File1": {
+      "main": [
+        [
+          {
+            "node": "DELETE Remove File1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DELETE Remove File1": {
+      "main": [
+        [
+          {
+            "node": "DELETE Format",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MOVE Find Source1": {
+      "main": [
+        [
+          {
+            "node": "MOVE Find File1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MOVE Find File1": {
+      "main": [
+        [
+          {
+            "node": "MOVE Find Target1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MOVE Find Target1": {
+      "main": [
+        [
+          {
+            "node": "MOVE Update Parents1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "MOVE Update Parents1": {
+      "main": [
+        [
+          {
+            "node": "MOVE Format",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RENAME Find Folder1": {
+      "main": [
+        [
+          {
+            "node": "RENAME Find File1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RENAME Find File1": {
+      "main": [
+        [
+          {
+            "node": "RENAME Update Name1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RENAME Update Name1": {
+      "main": [
+        [
+          {
+            "node": "RENAME Format",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SUMMARY Extract Text": {
+      "main": [
+        [
+          {
+            "node": "SUMMARY Prepare Summarize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SUMMARY Prepare Summarize": {
+      "main": [
+        [
+          {
+            "node": "SUMMARY Call Microservice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SUMMARY Call Microservice": {
+      "main": [
+        [
+          {
+            "node": "SUMMARY Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SUMMARY Format Response": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SUMMARY Find Folder": {
+      "main": [
+        [
+          {
+            "node": "SUMMARY Find File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SUMMARY Download File": {
+      "main": [
+        [
+          {
+            "node": "SUMMARY Extract Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SUMMARY Find File": {
+      "main": [
+        [
+          {
+            "node": "SUMMARY Download File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SUMMARY Parse File Path": {
+      "main": [
+        [
+          {
+            "node": "SUMMARY Find Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UPLOAD Get Media Info": {
+      "main": [
+        [
+          {
+            "node": "UPLOAD Download Media1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UPLOAD Check If Root": {
+      "main": [
+        [
+          {
+            "node": "UPLOAD Is Root?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UPLOAD Is Root?": {
+      "main": [
+        [
+          {
+            "node": "UPLOAD Search Folder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "UPLOAD To Google Drive1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UPLOAD Search Folder": {
+      "main": [
+        [
+          {
+            "node": "UPLOAD Folder Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UPLOAD Folder Found?": {
+      "main": [
+        [
+          {
+            "node": "UPLOAD Get Folder ID1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "UPLOAD Create Folder1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UPLOAD Parse Command1": {
+      "main": [
+        [
+          {
+            "node": "UPLOAD Get Media Info",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UPLOAD Download Media1": {
+      "main": [
+        [
+          {
+            "node": "UPLOAD Check If Root",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UPLOAD Create Folder1": {
+      "main": [
+        [
+          {
+            "node": "UPLOAD Get Folder ID1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UPLOAD Get Folder ID1": {
+      "main": [
+        [
+          {
+            "node": "UPLOAD To Google Drive1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UPLOAD To Google Drive1": {
+      "main": [
+        [
+          {
+            "node": "UPLOAD Format Response1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "UPLOAD Format Response1": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "9839fed3-2783-4584-8067-79232b2ebf21",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "e6c908a2ffd4df55b0a7582401bc826130cb95cd4df8e4bd8901e07e15e35c9b"
+  },
+  "id": "utrlTNhmwRS0akW6",
+  "tags": []
+}
